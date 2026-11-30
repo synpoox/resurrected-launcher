@@ -18,6 +18,7 @@ pub struct TransactionPaths {
     clean_install_backup: PathBuf,
     archive: PathBuf,
     download_partial: PathBuf,
+    packs: PathBuf,
 }
 
 impl TransactionPaths {
@@ -38,6 +39,7 @@ impl TransactionPaths {
             // Same name as the journal's archive path, so `CleanedUp` removes it.
             archive: sibling(".resurrected-archive"),
             download_partial: sibling(".resurrected-download.partial"),
+            packs: sibling(".resurrected-packs"),
         }
     }
 
@@ -64,6 +66,19 @@ impl TransactionPaths {
     /// An archive still being downloaded. Never trusted; a retry restarts it.
     pub fn download_partial(&self) -> &Path {
         &self.download_partial
+    }
+
+    /// Schema 4: verified pack archives, kept across a failed or interrupted
+    /// operation (outside the journal) so a retry downloads only the packs it lacks,
+    /// and removed after the next committed operation. Also holds `unpack/`, where
+    /// one pack at a time is extracted before it is merged into staging.
+    pub fn packs(&self) -> &Path {
+        &self.packs
+    }
+
+    /// Where pack `archive` is kept in [`Self::packs`], named by its SHA-256.
+    pub fn pack(&self, archive: &crate::catalog::Archive) -> PathBuf {
+        self.packs.join(format!("{}.7z", archive.sha256))
     }
 }
 
@@ -93,6 +108,7 @@ mod tests {
             paths.clean_install_backup(),
             paths.archive(),
             paths.download_partial(),
+            paths.packs(),
         ] {
             assert_eq!(p.parent(), guard.root().parent());
             assert_ne!(p, guard.root());

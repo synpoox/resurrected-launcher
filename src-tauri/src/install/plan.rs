@@ -103,6 +103,11 @@ pub struct Inspection {
     pub save_breaking_notice: Option<String>,
     /// The release is save-breaking, or the update skips over one (#213).
     pub breaks_saves: bool,
+    /// Schema 4: indices into the release's `packs`, ascending, of the packs this
+    /// operation downloads: those holding a file staging needs that the live root
+    /// does not already have with the release's bytes. Empty for schema 3, adopt,
+    /// uninstall and an operation with nothing to fetch.
+    pub packs: Vec<usize>,
     /// `/`-separated path -> what `LiveVerified` requires.
     pub(crate) expect: Vec<(String, Want)>,
     /// `to_backup` path -> the bytes inspection found; `LiveVerified` requires them
@@ -213,6 +218,7 @@ pub fn inspect(
         kept: 0,
         save_breaking_notice: new.saves.incompatibility_notice.clone(),
         breaks_saves: new.breaks_saves_from(req.installed, req.history),
+        packs: Vec::new(),
         expect: Vec::new(),
         expect_backup: Vec::new(),
     };
@@ -252,6 +258,9 @@ pub fn inspect(
             .map_err(|e| invalid(format!("release dir: {e}")))?;
     } else {
         let old = baseline.map(files_by_fold).unwrap_or_default();
+        // Clean install: files already live with the release's bytes, which staging
+        // can copy instead of downloading their pack.
+        let mut local = BTreeSet::new();
         for f in new.inventory.files() {
             let disk = on_disk(&under(root, &f.path))?;
             let base = old.get(&fold(f.path.as_str())).map(|o| {
@@ -280,6 +289,9 @@ pub fn inspect(
             }
             if matches!(fate, Fate::Keep | Fate::KeepEdited) {
                 insp.kept += 1;
+            }
+            if matches!(fate, Fate::Keep) {
+                local.insert(fold(f.path.as_str()));
             }
             match fate {
                 Fate::Keep => expect.push((f.path.to_string(), want)),
@@ -384,9 +396,35 @@ pub fn inspect(
         plan.record =
             RecordChange::Set(serde_json::to_value(record).map_err(|e| invalid(e.to_string()))?);
         if kind != Adopt {
-            let staged: u64 = new.inventory.files().iter().map(|f| f.size).sum();
-            plan.space.download = new.archive.size;
-            plan.space.staging = staged;
+            let all: u64 = new.inventory.files().iter().map(|f| f.size).sum();
+            if new.packs.is_empty() {
+                plan.space.download = new.archive.as_ref().map_or(0, |a| a.size);
+                plan.space.staging = all;
+            } else {
+                // Staging needs what moves live; clean install moves staging whole.
+                let need: BTreeSet<String> = if kind == CleanInstall {
+                    let every = new.inventory.files().iter().map(|f| fold(f.path.as_str()));
+                    every.filter(|p| !local.contains(p)).collect()
+                } else {
+                    plan.to_live.iter().map(|p| fold(p.as_str())).collect()
+                };
+                insp.packs = (0..new.packs.len())
+                    .filter(|&i| {
+                        let members = new.packs[i].inventory.files();
+                        members
+                            .iter()
+                            .any(|f| need.contains(&fold(f.path.as_str())))
+                    })
+                    .collect();
+                let chosen = insp.packs.iter().map(|&i| &new.packs[i]);
+                plan.space.download = chosen.clone().map(|p| p.archive.size).sum();
+                plan.space.staging = if kind == CleanInstall {
+                    all
+                } else {
+                    let members = chosen.flat_map(|p| p.inventory.files());
+                    members.map(|f| f.size).sum()
+                };
+            }
         }
     }
     if kind == CleanInstall {

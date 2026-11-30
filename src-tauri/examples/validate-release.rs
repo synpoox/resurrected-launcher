@@ -1,12 +1,15 @@
 //! Checks a release before it is published (#56), with the launcher's own rules:
 //!
 //! ```text
-//! cargo run --example validate-release -- <release-manifest.json> <feed.json> [<archive.7z>]
+//! cargo run --example validate-release -- <release-manifest.json> <feed.json> [<archive.7z>...]
 //! ```
 //!
-//! Parses both documents, checks the feed recommends this manifest with its exact
-//! size and SHA-256, and, given the archive, checks its size and SHA-256 and that
-//! the bundled 7-Zip listing is exactly `files` + `empty_dirs` with matching sizes.
+//! Parses both documents (manifest schema 3 or 4), checks the feed recommends this
+//! manifest with its exact size and SHA-256, and checks each archive given: its size
+//! and SHA-256, and that the bundled 7-Zip listing holds exactly what it should with
+//! matching sizes. A file named `pack-<content_id>.7z` is that pack of a schema-4
+//! manifest (exactly its members, no empty dirs); any other file is the complete
+//! archive (exactly `files` + `empty_dirs`).
 //! Exit status: 0 valid, 1 invalid (each problem on stderr), 2 usage.
 
 use std::path::Path;
@@ -54,22 +57,44 @@ fn check(args: &[String]) -> Result<Vec<String>, String> {
         }
     }
 
-    if let Some(archive) = args.get(2) {
+    for archive in &args[2..] {
+        let name = Path::new(archive)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let pack = manifest
+            .packs
+            .iter()
+            .position(|p| name == format!("pack-{}.7z", p.content_id));
+        let (label, expected) = match (pack, &manifest.archive) {
+            (Some(i), _) => (format!("packs[{i}].archive"), &manifest.packs[i].archive),
+            (None, Some(a)) => ("archive".to_owned(), a),
+            (None, None) => {
+                problems.push(format!(
+                    "{archive} is not named pack-<content_id>.7z of a pack in this release"
+                ));
+                continue;
+            }
+        };
         let bytes = read(archive)?;
-        if bytes.len() as u64 != manifest.archive.size {
+        if bytes.len() as u64 != expected.size {
             problems.push(format!(
-                "archive is {} bytes, manifest says {}",
+                "{archive} is {} bytes, {label}.size says {}",
                 bytes.len(),
-                manifest.archive.size
+                expected.size
             ));
         }
-        if hex(&bytes) != manifest.archive.sha256.to_string() {
-            problems.push("archive SHA-256 does not match archive.sha256".into());
+        if hex(&bytes) != expected.sha256.to_string() {
+            problems.push(format!("{archive} SHA-256 does not match {label}.sha256"));
         }
         let listing = list(archive)?;
         let entries: Vec<(&str, Option<u64>)> =
             listing.iter().map(|(p, s)| (p.as_str(), *s)).collect();
-        problems.extend(manifest.archive_mismatches(&entries));
+        let mismatches = match pack {
+            Some(i) => manifest.pack_mismatches(i, &entries).unwrap_or_default(),
+            None => manifest.archive_mismatches(&entries),
+        };
+        problems.extend(mismatches.into_iter().map(|m| format!("{archive}: {m}")));
     }
     Ok(problems)
 }
@@ -114,8 +139,8 @@ fn list(archive: &str) -> Result<Vec<(String, Option<u64>)>, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !(2..=3).contains(&args.len()) {
-        eprintln!("usage: validate-release <release-manifest.json> <feed.json> [<archive.7z>]");
+    if args.len() < 2 {
+        eprintln!("usage: validate-release <release-manifest.json> <feed.json> [<archive.7z>...]");
         return ExitCode::from(2);
     }
     match check(&args) {
