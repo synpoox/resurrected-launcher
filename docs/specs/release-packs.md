@@ -45,7 +45,7 @@ From 0.1.6 on (#277, commit 2224d80), a product whose manifest fails stays apart
 1. Release the launcher that reads schema 4, and let players self-update (owner approval).
 2. The owner decides when a product's first schema-4 release goes out. From then on, players on older launchers see "update the launcher" for that product and keep its last schema-3 release.
 3. Upload the release's new pack assets, the optional complete archive and `release-manifest.json` to the product's release tag. Never overwrite an existing asset.
-4. Verify that every pack URL the manifest references, reused ones on earlier tags included, is published with the expected `size` and `sha256`: by the host's asset API digest where available, otherwise by downloading it. A reused pack must not need a full re-download on a routine release. Run `validate-release` from a launcher that reads schema 4, with each newly built pack archive.
+4. Verify that every pack URL the manifest references, reused ones on earlier tags included, is published with the expected `size` and `sha256`: by the host's asset API digest where available, otherwise by downloading it. A reused pack must not need a full re-download on a routine release. Run `validate-release` from a launcher that reads schema 4, with each newly built pack archive, and `--reused <content_id>...` for the reused packs verified above, so every pack is accounted for without downloading the reused ones again.
 5. Replace `feed.json` last. If you stop earlier, the old feed still points at a complete release.
 
 ## Manifest changes

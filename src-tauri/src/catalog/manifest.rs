@@ -328,6 +328,29 @@ impl ReleaseManifest {
         )
     }
 
+    /// `validate-release`: each pack is checked from its file (`given`, pack indices)
+    /// or declared reused (`reused`, content IDs already verified on the host),
+    /// never both. One problem per pack that is neither, per reused ID that is not
+    /// a pack of this release, and per pack that is both.
+    pub fn pack_coverage(&self, given: &[usize], reused: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for id in reused {
+            if !self.packs.iter().any(|p| p.content_id == *id) {
+                out.push(format!("--reused {id} is not a pack of this release"));
+            }
+        }
+        for (i, p) in self.packs.iter().enumerate() {
+            let (file, reuse) = (given.contains(&i), reused.contains(&p.content_id.as_str()));
+            let what = format!("packs[{i}] ({}): pack-{}.7z", p.name, p.content_id);
+            if file && reuse {
+                out.push(format!("{what} is both given and declared --reused"));
+            } else if !file && !reuse {
+                out.push(format!("{what} was neither given nor declared --reused"));
+            }
+        }
+        out
+    }
+
     /// Immutability: a release ID seen before must have exactly the same metadata.
     pub fn check_unchanged(&self, cached: &ReleaseManifest) -> Result<(), CatalogError> {
         if self.release_id == cached.release_id && self != cached {

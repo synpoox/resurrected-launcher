@@ -874,3 +874,38 @@ fn schema_3_manifests_still_parse_without_packs() {
     assert!(m.packs.is_empty());
     assert!(m.archive.is_some());
 }
+
+/// `validate-release --reused`: each pack is given as a file or declared reused,
+/// never both, and a reused ID must be a pack of the release.
+#[test]
+fn pack_coverage_needs_each_pack_given_or_declared_reused() {
+    let m = ReleaseManifest::parse(&fixture("packs/valid/sequence-r3.json")).unwrap();
+    let ids: Vec<&str> = m.packs.iter().map(|p| p.content_id.as_str()).collect();
+    let all: Vec<usize> = (0..m.packs.len()).collect();
+
+    assert_eq!(
+        m.pack_coverage(&all, &[]),
+        Vec::<String>::new(),
+        "all given"
+    );
+    assert_eq!(
+        m.pack_coverage(&[0], &ids[1..]),
+        Vec::<String>::new(),
+        "rest reused"
+    );
+
+    let neither = m.pack_coverage(&[0], &ids[1..ids.len() - 1]);
+    assert_eq!(neither.len(), 1, "{neither:?}");
+    assert!(neither[0].contains("neither given nor declared --reused"));
+
+    let unknown = "f".repeat(64);
+    let got = m.pack_coverage(&all, &[unknown.as_str()]);
+    assert_eq!(
+        got,
+        [format!("--reused {unknown} is not a pack of this release")]
+    );
+
+    let both = m.pack_coverage(&all, &ids[..1]);
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(both[0].contains("both given and declared --reused"));
+}

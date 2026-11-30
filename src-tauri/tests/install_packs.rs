@@ -416,6 +416,11 @@ fn crash_during_activation_rolls_back_and_the_retry_reuses_the_verified_pack() {
     assert_eq!(tree(&root), before);
     assert_eq!(rig.installed_release().as_deref(), Some(PACK_1));
 
+    let insp = ops::inspect(&rig.env(&NoFaults), &update).unwrap();
+    assert_eq!(
+        insp.plan.space.download, 0,
+        "a cached verified pack is not counted"
+    );
     let (result, hits) = rig.run(&update);
     result.unwrap();
     assert_eq!(hits, Vec::<String>::new(), "the verified pack is reused");
@@ -712,4 +717,30 @@ fn the_pack_cache_keeps_only_what_the_current_plan_reuses_and_uninstall_removes_
     result.unwrap();
     assert!(hits.is_empty());
     assert!(!cache.exists(), "uninstall removes the cache");
+}
+
+#[test]
+fn a_pack_cache_that_is_a_junction_is_refused_and_never_written_through() {
+    let rig = Rig::new();
+    let (_, m1) = rig.install(PACK_1);
+    let (r2, m2) = rig.packs(PACK_2);
+    let root = rig.root(&r2);
+    let before = tree(&root);
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep.txt"), b"not the launcher's").unwrap();
+    junction(&cache(&root), outside.path());
+
+    let (result, hits) = rig.run(&rig.request(Update, &r2, &m2, Some(&m1)));
+
+    assert_eq!(
+        result.unwrap_err().code,
+        ErrorCode::ProductRootNotDisposable
+    );
+    assert!(hits.is_empty());
+    assert_eq!(tree(&root), before);
+    let names: Vec<_> = fs::read_dir(outside.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["keep.txt"]);
 }

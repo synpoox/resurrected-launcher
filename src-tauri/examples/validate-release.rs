@@ -1,7 +1,7 @@
 //! Checks a release before it is published (#56), with the launcher's own rules:
 //!
 //! ```text
-//! cargo run --example validate-release -- <release-manifest.json> <feed.json> [<archive.7z>...]
+//! cargo run --example validate-release -- <release-manifest.json> <feed.json> [<archive.7z>...] [--reused <content_id>...]
 //! ```
 //!
 //! Parses both documents (manifest schema 3 or 4), checks the feed recommends this
@@ -9,7 +9,9 @@
 //! and SHA-256, and that the bundled 7-Zip listing holds exactly what it should with
 //! matching sizes. A file named `pack-<content_id>.7z` is that pack of a schema-4
 //! manifest (exactly its members, no empty dirs); any other file is the complete
-//! archive (exactly `files` + `empty_dirs`).
+//! archive (exactly `files` + `empty_dirs`). `--reused` names packs already
+//! published and verified on the host (an earlier tag's asset); once any pack is
+//! given or reused, every pack must be exactly one of the two.
 //! Exit status: 0 valid, 1 invalid (each problem on stderr), 2 usage.
 
 use std::path::Path;
@@ -30,7 +32,7 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The problems found, and a note when the schema-4 packs were not checked.
-fn check(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+fn check(args: &[String], reused: &[&str]) -> Result<(Vec<String>, String), String> {
     let manifest_bytes = read(&args[0])?;
     let manifest =
         ReleaseManifest::parse(&manifest_bytes).map_err(|e| format!("{}: {e}", args[0]))?;
@@ -99,25 +101,31 @@ fn check(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
         };
         problems.extend(mismatches.into_iter().map(|m| format!("{archive}: {m}")));
     }
-    // Packs given: all of them must be, or a missing one would pass unnoticed.
-    let mut note = None;
-    if !manifest.packs.is_empty() {
-        if given.is_empty() {
-            note = Some(format!(
-                "pack archives not checked: pass all {} pack-<content_id>.7z files to check them",
-                manifest.packs.len()
-            ));
+    given.sort_unstable();
+    given.dedup();
+    let summary = if given.is_empty() && reused.is_empty() && !manifest.packs.is_empty() {
+        format!(
+            "valid, but pack archives not checked: pass each new pack-<content_id>.7z, and --reused for the rest of the {} packs",
+            manifest.packs.len()
+        )
+    } else {
+        problems.extend(manifest.pack_coverage(&given, reused));
+        if manifest.packs.is_empty() {
+            "valid".to_owned()
+        } else {
+            format!(
+                "valid: {} of {} packs checked, {} declared reused",
+                given.len(),
+                manifest.packs.len(),
+                manifest
+                    .packs
+                    .iter()
+                    .filter(|p| reused.contains(&p.content_id.as_str()))
+                    .count()
+            )
         }
-        for (i, p) in manifest.packs.iter().enumerate() {
-            if !given.is_empty() && !given.contains(&i) {
-                problems.push(format!(
-                    "packs[{i}] ({}): pack-{}.7z was not given",
-                    p.name, p.content_id
-                ));
-            }
-        }
-    }
-    Ok((problems, note))
+    };
+    Ok((problems, summary))
 }
 
 /// `7za l -slt` entries as (path, size), size `None` for a directory.
@@ -160,16 +168,22 @@ fn list(archive: &str) -> Result<Vec<(String, Option<u64>)>, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let (args, reused) = match args.iter().position(|a| a == "--reused") {
+        Some(at) => (
+            &args[..at],
+            args[at + 1..].iter().map(String::as_str).collect(),
+        ),
+        None => (&args[..], Vec::new()),
+    };
     if args.len() < 2 {
-        eprintln!("usage: validate-release <release-manifest.json> <feed.json> [<archive.7z>...]");
+        eprintln!(
+            "usage: validate-release <release-manifest.json> <feed.json> [<archive.7z>...] [--reused <content_id>...]"
+        );
         return ExitCode::from(2);
     }
-    match check(&args) {
-        Ok((problems, note)) if problems.is_empty() => {
-            match note {
-                Some(note) => println!("valid, but {note}: {}", args.join(" ")),
-                None => println!("valid: {}", args.join(" ")),
-            }
+    match check(args, &reused) {
+        Ok((problems, summary)) if problems.is_empty() => {
+            println!("{summary}: {}", args.join(" "));
             ExitCode::SUCCESS
         }
         Ok((problems, _)) => {

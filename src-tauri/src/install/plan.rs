@@ -7,8 +7,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::download::verify_file;
 use super::journal::io_error;
-use super::paths::under;
+use super::paths::{cached_pack, pack_cache, pack_cache_exists, under};
 use super::preflight::SpaceNeeds;
 use super::preserve::{self, at, fate, is, mandatory_settings, on_disk, Digest, Fate, OnDisk};
 use super::transaction::{Plan, RecordChange};
@@ -417,7 +418,20 @@ pub fn inspect(
                     })
                     .collect();
                 let chosen = insp.packs.iter().map(|&i| &new.packs[i]);
-                plan.space.download = chosen.clone().map(|p| p.archive.size).sum();
+                // Packs a failed attempt already verified are reused, not fetched.
+                let cache = pack_cache(root);
+                let cached = pack_cache_exists(&cache).unwrap_or(false);
+                let never = std::sync::atomic::AtomicBool::new(false);
+                plan.space.download = chosen
+                    .clone()
+                    .filter(|p| {
+                        let a = &p.archive;
+                        !(cached
+                            && verify_file(&cached_pack(&cache, a), a.size, &a.sha256, &never)
+                                .unwrap_or(false))
+                    })
+                    .map(|p| p.archive.size)
+                    .sum();
                 plan.space.staging = if kind == CleanInstall {
                     all
                 } else {

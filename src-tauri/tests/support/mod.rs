@@ -271,7 +271,7 @@ fn run_7z(cwd: &Path, args: &[&str]) {
     );
 }
 
-fn junction(link: &Path, target: &Path) {
+pub fn junction(link: &Path, target: &Path) {
     // A junction needs no privilege, unlike a symlink.
     let status = Command::new("cmd")
         .arg("/C")

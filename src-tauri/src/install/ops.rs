@@ -15,7 +15,7 @@ use super::download::Downloader;
 use super::extract::{extract, extract_packs, verify_staging, SevenZip};
 use super::journal::{refuse_pending_journal, Paths};
 use super::lock::OperationLock;
-use super::paths::TransactionPaths;
+use super::paths::{pack_cache_exists, TransactionPaths};
 use super::plan::{self, Conflict, Inspection, Request};
 use super::preflight::Host;
 use super::preserve::walk;
@@ -171,7 +171,7 @@ impl Steps for OpSteps<'_> {
                     .iter()
                     .map(|&i| tx.pack(&m.packs[i].archive))
                     .collect();
-                if std::fs::symlink_metadata(tx.packs()).is_ok_and(|md| md.is_dir()) {
+                if pack_cache_exists(tx.packs())? {
                     for entry in std::fs::read_dir(tx.packs())
                         .map_err(|e| super::journal::io_error("reading", tx.packs(), e))?
                         .flatten()
