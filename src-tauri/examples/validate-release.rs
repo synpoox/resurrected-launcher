@@ -29,12 +29,14 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{path}: {e}"))
 }
 
-fn check(args: &[String]) -> Result<Vec<String>, String> {
+/// The problems found, and a note when the schema-4 packs were not checked.
+fn check(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
     let manifest_bytes = read(&args[0])?;
     let manifest =
         ReleaseManifest::parse(&manifest_bytes).map_err(|e| format!("{}: {e}", args[0]))?;
     let feed = Feed::parse(&read(&args[1])?).map_err(|e| format!("{}: {e}", args[1]))?;
     let mut problems = Vec::new();
+    let mut given = Vec::new();
 
     match feed.product(&manifest.product_id) {
         None => problems.push(format!("feed does not list {}", manifest.product_id.0)),
@@ -66,6 +68,7 @@ fn check(args: &[String]) -> Result<Vec<String>, String> {
             .packs
             .iter()
             .position(|p| name == format!("pack-{}.7z", p.content_id));
+        given.extend(pack);
         let (label, expected) = match (pack, &manifest.archive) {
             (Some(i), _) => (format!("packs[{i}].archive"), &manifest.packs[i].archive),
             (None, Some(a)) => ("archive".to_owned(), a),
@@ -96,7 +99,25 @@ fn check(args: &[String]) -> Result<Vec<String>, String> {
         };
         problems.extend(mismatches.into_iter().map(|m| format!("{archive}: {m}")));
     }
-    Ok(problems)
+    // Packs given: all of them must be, or a missing one would pass unnoticed.
+    let mut note = None;
+    if !manifest.packs.is_empty() {
+        if given.is_empty() {
+            note = Some(format!(
+                "pack archives not checked: pass all {} pack-<content_id>.7z files to check them",
+                manifest.packs.len()
+            ));
+        }
+        for (i, p) in manifest.packs.iter().enumerate() {
+            if !given.is_empty() && !given.contains(&i) {
+                problems.push(format!(
+                    "packs[{i}] ({}): pack-{}.7z was not given",
+                    p.name, p.content_id
+                ));
+            }
+        }
+    }
+    Ok((problems, note))
 }
 
 /// `7za l -slt` entries as (path, size), size `None` for a directory.
@@ -144,11 +165,14 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     match check(&args) {
-        Ok(problems) if problems.is_empty() => {
-            println!("valid: {}", args.join(" "));
+        Ok((problems, note)) if problems.is_empty() => {
+            match note {
+                Some(note) => println!("valid, but {note}: {}", args.join(" ")),
+                None => println!("valid: {}", args.join(" ")),
+            }
             ExitCode::SUCCESS
         }
-        Ok(problems) => {
+        Ok((problems, _)) => {
             for p in &problems {
                 eprintln!("invalid: {p}");
             }

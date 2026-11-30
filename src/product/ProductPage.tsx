@@ -538,6 +538,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                   offered,
                   missing > 0 &&
                     `${formatCount(missing)} ${missing === 1 ? "file" : "files"} missing from the ${product.short} in your game folder`,
+                  installInspection &&
+                    installInspection.download_bytes > 0 &&
+                    `${formatBytes(installInspection.download_bytes)} to download`,
                   installInspection && `${formatBytes(installInspection.space_needed)} free space needed`,
                 ]
                   .filter(Boolean)

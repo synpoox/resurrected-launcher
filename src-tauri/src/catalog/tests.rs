@@ -762,6 +762,8 @@ fn every_invalid_pack_fixture_fails_with_the_spec_error_class() {
         ("packs-empty", "InvalidField"),
         ("packs-missing", "Malformed"),
         ("schema-3-with-packs", "Malformed"),
+        ("schema-3-with-packs_null", "Malformed"),
+        ("schema-3-with-packs_pack-null", "Malformed"),
         ("unsafe-path", "UnsafePath"),
     ];
     let on_disk = packs_dir("invalid");

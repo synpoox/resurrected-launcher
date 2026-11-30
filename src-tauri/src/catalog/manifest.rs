@@ -361,9 +361,10 @@ struct RawManifest {
     /// Required in schema 3, optional (or null) in schema 4.
     #[serde(default)]
     archive: Option<RawArchive>,
-    /// Schema 4 only.
-    #[serde(default)]
-    packs: Option<Vec<RawPack>>,
+    /// Schema 4 only. Outer `Some` when the key is present, even as `null`, so
+    /// schema 3 can reject the key itself.
+    #[serde(default, deserialize_with = "present")]
+    packs: Option<Option<Vec<RawPack>>>,
     files: Vec<RawFile>,
     empty_dirs: Vec<String>,
     compatibility: RawCompatibility,
@@ -399,9 +400,19 @@ struct RawFile {
     /// Optional: hashes earlier releases shipped for this `shipped_default`.
     #[serde(default)]
     previous_default_sha256: Option<Vec<Option<String>>>,
-    /// Schema 4 only: index of the file's pack in `packs`.
-    #[serde(default)]
-    pack: Option<u64>,
+    /// Schema 4 only: index of the file's pack in `packs`. Outer `Some` when the
+    /// key is present, even as `null`.
+    #[serde(default, deserialize_with = "present")]
+    pack: Option<Option<u64>>,
+}
+
+/// Marks an optional key as present even when its value is `null`.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -610,7 +621,7 @@ impl RawManifest {
                     "{field}: unknown field `pack`"
                 )));
             }
-            pack_of.push(f.pack);
+            pack_of.push(f.pack.flatten());
             let file = ExpectedFile {
                 path: check::path(&format!("{field}.path"), f.path)?,
                 size: f
@@ -657,7 +668,7 @@ impl RawManifest {
         let files = inventory.files();
 
         let (archive, packs) = if schema4 {
-            let packs = packs(self.packs, files, &pack_of)?;
+            let packs = packs(self.packs.flatten(), files, &pack_of)?;
             let complete = self
                 .archive
                 .map(|raw| below_limit("archive", archive("archive", raw, files)?))

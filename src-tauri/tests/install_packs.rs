@@ -268,11 +268,21 @@ fn assert_update(rig: &Rig, from: &ReleaseManifest, to: &str, names: &[&str]) {
     let root = rig.root(&r);
     let player = player_files(&root, true);
     let progress = Progress::default();
+    let update = rig.request(Update, &r, &m, Some(from));
+    let shown = ops::inspect(&rig.env(&NoFaults), &update)
+        .unwrap()
+        .plan
+        .space
+        .download;
 
-    let (report, hits) = rig.run_with(&progress, &rig.request(Update, &r, &m, Some(from)));
+    let (report, hits) = rig.run_with(&progress, &update);
 
     let report = report.unwrap();
     let (want, bytes) = packs_of(&r, names);
+    assert_eq!(
+        shown, bytes,
+        "{to}: the download size shown before starting"
+    );
     assert_eq!(hits, want, "{to}");
     let reported = *progress.0.lock().unwrap();
     assert_eq!(reported, (bytes > 0).then_some((bytes, bytes)), "{to}");
@@ -615,4 +625,91 @@ fn clean_install_reuses_matching_local_files_and_fetches_the_rest() {
     report.unwrap();
     assert_eq!(hits, packs_of(&r1, &["art-act1", "art-act2", "layouts"]).0);
     assert_eq!(tree(&root), release_tree(&r1));
+}
+
+fn cache(root: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.resurrected-packs", root.display()))
+}
+
+#[test]
+fn an_edited_shipped_default_inside_a_downloaded_pack_survives_update_and_repair() {
+    let rig = Rig::new();
+    let (_, m1) = rig.install(PACK_1);
+    let (r2, m2) = rig.packs(PACK_2);
+    let root = rig.root(&r2);
+    let player = player_files(&root, true);
+    // A missing core file makes the update fetch `core`, which holds the edited filter.
+    let armor = "PD2R.mpq/data/global/excel/armor.txt";
+    fs::remove_file(root.join(armor)).unwrap();
+
+    let (report, hits) = rig.run(&rig.request(Update, &r2, &m2, Some(&m1)));
+    report.unwrap();
+    assert_eq!(hits, packs_of(&r2, &["core", "layouts"]).0);
+    assert_eq!(tree(&root), overlay(release_tree(&r2), &player));
+
+    fs::write(root.join(armor), b"damaged").unwrap();
+    let (report, hits) = rig.run(&rig.request(Repair, &r2, &m2, Some(&m2)));
+    assert_eq!(report.unwrap().preserved.len(), 1, "the edited loot filter");
+    assert_eq!(hits, packs_of(&r2, &["core"]).0);
+    assert_eq!(tree(&root), overlay(release_tree(&r2), &player));
+    assert_no_scratch(&root);
+}
+
+#[test]
+fn a_failure_between_two_packs_extraction_applies_nothing_and_the_retry_reuses_the_first() {
+    let rig = Rig::new();
+    let (_, m1) = rig.install(PACK_1);
+    let (r3, good) = rig.packs(PACK_3);
+    let root = rig.root(&r3);
+    let player = player_files(&root, true);
+    let before = tree(&root);
+    // `layouts` is extracted after `art-act1`. A flipped data byte keeps its listing
+    // valid, so it fails only while extracting, after `art-act1` was merged.
+    let i = good.packs.iter().position(|p| p.name == "layouts").unwrap();
+    let mut broken = r3.packs[i].clone();
+    broken[32] ^= 0xff;
+    let mut bad = good.clone();
+    with_hostile_pack(&rig, &r3, &mut bad, "layouts", "data-error", broken);
+
+    let (result, hits) = rig.run(&rig.request(Update, &r3, &bad, Some(&m1)));
+    let e = result.unwrap_err();
+    assert!(e.message.contains("extraction failed"), "{e:?}");
+    assert_eq!(hits[0], pack(&r3, "art-act1").0);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(tree(&root), before, "nothing applied");
+    assert_eq!(rig.installed_release().as_deref(), Some(PACK_1));
+
+    let (result, hits) = rig.run(&rig.request(Update, &r3, &good, Some(&m1)));
+    result.unwrap();
+    assert_eq!(hits, packs_of(&r3, &["layouts"]).0, "art-act1 is reused");
+    assert_eq!(tree(&root), overlay(release_tree(&r3), &player));
+    assert_no_scratch(&root);
+}
+
+#[test]
+fn the_pack_cache_keeps_only_what_the_current_plan_reuses_and_uninstall_removes_it() {
+    let rig = Rig::new();
+    let (r1, m1) = rig.install(PACK_1);
+    let (r2, m2) = rig.packs(PACK_2);
+    let root = rig.root(&r2);
+    let cache = cache(&root);
+    fs::create_dir_all(cache.join("unpack/stale")).unwrap();
+    fs::write(cache.join("0000-stale.7z"), b"an earlier attempt").unwrap();
+    rig.server.once(&pack(&r2, "layouts").0, Reply::Status(500));
+
+    let (result, _) = rig.run(&rig.request(Update, &r2, &m2, Some(&m1)));
+
+    assert!(result.is_err());
+    let left: Vec<String> = fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| !n.ends_with(".partial"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new(), "stale entries pruned");
+
+    fs::write(cache.join("0000-stale.7z"), b"an earlier attempt").unwrap();
+    let (result, hits) = rig.run(&rig.request(Uninstall, &r1, &m1, Some(&m1)));
+    result.unwrap();
+    assert!(hits.is_empty());
+    assert!(!cache.exists(), "uninstall removes the cache");
 }

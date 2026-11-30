@@ -165,6 +165,28 @@ impl Steps for OpSteps<'_> {
             Boundary::DownloadComplete => {
                 let injector = self.env.injector;
                 let total: u64 = packs.iter().map(|&i| m.packs[i].archive.size).sum();
+                // Bound the cache to this plan: drop packs of other releases or
+                // earlier attempts, keep the verified ones this plan reuses.
+                let keep: Vec<_> = packs
+                    .iter()
+                    .map(|&i| tx.pack(&m.packs[i].archive))
+                    .collect();
+                if std::fs::symlink_metadata(tx.packs()).is_ok_and(|md| md.is_dir()) {
+                    for entry in std::fs::read_dir(tx.packs())
+                        .map_err(|e| super::journal::io_error("reading", tx.packs(), e))?
+                        .flatten()
+                    {
+                        let path = entry.path();
+                        if !keep.contains(&path) {
+                            // Best effort: a leftover only costs disk, never correctness.
+                            let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                                std::fs::remove_dir_all(&path)
+                            } else {
+                                std::fs::remove_file(&path)
+                            };
+                        }
+                    }
+                }
                 if !packs.is_empty() {
                     std::fs::create_dir_all(tx.packs())
                         .map_err(|e| super::journal::io_error("creating", tx.packs(), e))?;

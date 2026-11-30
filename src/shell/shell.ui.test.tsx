@@ -959,7 +959,7 @@ describe("journey states", () => {
 
   it("install shows the release and free space needed", async () => {
     mount("install");
-    expect(await screen.findByText("alpha 0.4.2 · 3.6 GB free space needed")).toBeTruthy();
+    expect(await screen.findByText("alpha 0.4.2 · 1.2 GB to download · 3.6 GB free space needed")).toBeTruthy();
   });
 
   // issue 126: a product folder the launcher has no record of.
@@ -999,7 +999,7 @@ describe("journey states", () => {
     mount("install", (a) => {
       a.scene.inspections = { install: { files_added: 1, files_kept: 2340 } };
     });
-    expect(await screen.findByText("alpha 0.4.2 · 1 file missing from the PD2R in your game folder · 3.6 GB free space needed")).toBeTruthy();
+    expect(await screen.findByText("alpha 0.4.2 · 1 file missing from the PD2R in your game folder · 1.2 GB to download · 3.6 GB free space needed")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Install" })).toBeTruthy();
   });
 
