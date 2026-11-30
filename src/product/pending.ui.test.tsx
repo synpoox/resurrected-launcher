@@ -60,6 +60,50 @@ afterEach(() => {
   api = null;
 });
 
+function renderShell(a: FixtureApi, key: string) {
+  const scene = sceneByKey(key)!;
+  return render(
+    <ApiContext.Provider value={a}>
+      <ToastProvider>
+        <Shell product={scene.product} open={scene.open} />
+      </ToastProvider>
+    </ApiContext.Provider>,
+  );
+}
+
+// Issue 298: the update's size comes from an inspection that hashes the whole product.
+describe("update download size", () => {
+  it("is read once per release pair, not again when the page opens again", async () => {
+    api = createFixtureApi("update", { tick: 60_000 });
+    const inspections = () => api!.calls.filter((c) => c.name === "inspectOperation").length;
+    renderShell(api, "update");
+    await screen.findByText(/to download/);
+    expect(inspections()).toBe(1);
+    cleanup();
+    renderShell(api, "update");
+    await screen.findByText(/to download/);
+    expect(inspections()).toBe(1);
+  });
+
+  it("never delays the Update click: a click while it is read starts the update", async () => {
+    api = createFixtureApi("update", { tick: 60_000 });
+    const real = api.inspectOperation.bind(api);
+    const gate = deferred<void>();
+    let first = true;
+    api.inspectOperation = (...args) => {
+      if (!first) return real(...args);
+      first = false;
+      return gate.promise.then(() => real(...args));
+    };
+    const user = userEvent.setup();
+    renderShell(api, "update");
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await screen.findByRole("progressbar");
+    expect(api.calls.some((c) => c.name === "startOperation")).toBe(true);
+    gate.resolve();
+  });
+});
+
 describe("pending action buttons (issue 138)", () => {
   it("Install is busy until the start answers, and a second click doesn't start twice", async () => {
     const { api, user } = mount("install");

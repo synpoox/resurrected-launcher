@@ -751,6 +751,42 @@ fn the_pack_cache_keeps_only_what_the_current_plan_reuses_and_uninstall_removes_
     assert!(!cache.exists(), "uninstall removes the cache");
 }
 
+/// #298: a link at a planned pack's name inside a real cache is refused, not read.
+#[test]
+fn a_junction_at_a_cached_pack_name_is_refused_and_never_read_through() {
+    let rig = Rig::new();
+    let (_, m1) = rig.install(PACK_1);
+    let (r2, m2) = rig.packs(PACK_2);
+    let root = rig.root(&r2);
+    let before = tree(&root);
+    let layouts = &m2
+        .packs
+        .iter()
+        .find(|p| p.name == "layouts")
+        .unwrap()
+        .archive;
+    fs::create_dir_all(cache(&root)).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep.txt"), b"not the launcher's").unwrap();
+    junction(
+        &cache(&root).join(format!("{}.7z", layouts.sha256)),
+        outside.path(),
+    );
+
+    let (result, hits) = rig.run(&rig.request(Update, &r2, &m2, Some(&m1)));
+
+    assert_eq!(
+        result.unwrap_err().code,
+        ErrorCode::ProductRootNotDisposable
+    );
+    assert!(hits.is_empty());
+    assert_eq!(tree(&root), before);
+    assert_eq!(
+        fs::read(outside.path().join("keep.txt")).unwrap(),
+        b"not the launcher's"
+    );
+}
+
 #[test]
 fn a_pack_cache_that_is_a_junction_is_refused_and_never_written_through() {
     let rig = Rig::new();
@@ -788,7 +824,13 @@ fn a_junction_or_file_at_staging_backup_or_archive_is_refused_and_never_written_
     let before = tree(&root);
     let sibling = |s: &str| PathBuf::from(format!("{}.resurrected-{s}", root.display()));
     let update = rig.request(Update, &r2, &m2, Some(&m1));
-    for name in ["staging", "backup", "archive", "download.partial"] {
+    for name in [
+        "staging",
+        "backup",
+        "clean-install-backup",
+        "archive",
+        "download.partial",
+    ] {
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("keep.txt"), b"not the launcher's").unwrap();
         junction(&sibling(name), outside.path());
@@ -818,4 +860,27 @@ fn a_junction_or_file_at_staging_backup_or_archive_is_refused_and_never_written_
 
     rig.run(&update).0.unwrap();
     assert_eq!(rig.installed_release().as_deref(), Some(PACK_2));
+}
+
+/// #298: inspection hashes the live root without holding State, so Play and page
+/// reads are not held up by an update inspection that is still running.
+#[test]
+fn an_update_inspection_does_not_hold_state_while_it_hashes_the_product_folder() {
+    let rig = Rig::new();
+    let (_, m1) = rig.install(PACK_1);
+    let (r2, m2) = rig.packs(PACK_2);
+    let root = rig.root(&r2);
+    // One large file at a release path makes hashing take a while.
+    let big = root.join(m1.inventory.files()[0].path.as_str());
+    fs::File::create(&big).unwrap().set_len(64 << 20).unwrap();
+    let update = rig.request(Update, &r2, &m2, Some(&m1));
+
+    std::thread::scope(|s| {
+        let inspecting = s.spawn(|| ops::inspect(&rig.env(&NoFaults), &update));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let free = rig.state.try_lock().is_ok();
+        assert!(!inspecting.is_finished(), "the hash outlasts the probe");
+        assert!(free, "State is free while the folder is hashed");
+        inspecting.join().unwrap().unwrap();
+    });
 }

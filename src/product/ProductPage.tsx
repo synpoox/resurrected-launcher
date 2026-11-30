@@ -4,6 +4,7 @@ import { subscribe } from "../api/subscribe";
 import type { SceneOpen } from "../api/fixtures";
 import type {
   Inspection,
+  LauncherApi,
   NewsState,
   OperationKind,
   OperationRequest,
@@ -33,6 +34,28 @@ import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 
 export type Tab = "overview" | "notes";
+
+/** Update download sizes, read at most once per API and key (product, location, installed and
+ *  offered release) in a launcher session: the inspection hashes the whole installed product
+ *  (issue 298). A failed read is retried next time; the Update click still inspects afresh. */
+const updateSizes = new WeakMap<LauncherApi, Map<string, Promise<number | null>>>();
+function updateSize(api: LauncherApi, productId: string, key: string): Promise<number | null> {
+  let byKey = updateSizes.get(api);
+  if (!byKey) updateSizes.set(api, (byKey = new Map()));
+  let size = byKey.get(key);
+  if (!size) {
+    const forget = byKey;
+    size = api.inspectOperation({ product_id: productId, kind: "update" }).then(
+      (i) => i.download_bytes,
+      () => {
+        forget.delete(key);
+        return null;
+      },
+    );
+    byKey.set(key, size);
+  }
+  return size;
+}
 
 /** A tray request for this product: the save-breaking dialog, or the Overview with its notice. */
 export interface TrayFocus {
@@ -203,8 +226,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const [releases, setReleases] = useState<ReleaseNotes[] | null>(null);
   const [dialog, setDialog] = useState<DialogState>(() => (open === "d2r-choose" ? { kind: "locate" } : null));
   const [installInspection, setInstallInspection] = useState<Inspection | null>(null);
-  /** The read-only update inspection, so the download size shows before Update is clicked (issue 298). */
-  const [updateInspection, setUpdateInspection] = useState<Inspection | null>(null);
+  /** The update's download size and the key it was read for, shown before Update is clicked (issue 298). */
+  const [updateBytes, setUpdateBytes] = useState<{ key: string; bytes: number | null } | null>(null);
   /** The inspection of the operation last started from this page: what repair restores, and what
    *  any operation downloads (issue 295). */
   const [opInspection, setOpInspection] = useState<Inspection | null>(null);
@@ -244,22 +267,33 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     if (installedId) localStorage.setItem(seenKey(product.id), installedId);
   }, [installedId, product.id]);
 
-  // Install and update show what they download, from a read-only inspection.
-  const inspectKind = journey === "install" || journey === "update" ? journey : null;
+  // Install shows the space it needs, from a read-only inspection.
+  const needsInstallInspection = journey === "install";
   const locationPath = state.location?.path;
   useEffect(() => {
-    if (!inspectKind) return;
-    const set = inspectKind === "install" ? setInstallInspection : setUpdateInspection;
+    if (!needsInstallInspection) return;
     let live = true;
-    api.inspectOperation({ product_id: product.id, kind: inspectKind }).then(
-      (i) => live && set(i),
-      () => live && set(null),
+    api.inspectOperation({ product_id: product.id, kind: "install" }).then(
+      (i) => live && setInstallInspection(i),
+      () => live && setInstallInspection(null),
     );
     return () => {
       live = false;
     };
     // recommendedId and the location change the verdict (Adopt, Install, Clean install) after a background refresh.
-  }, [api, product.id, inspectKind, recommendedId, locationPath]);
+  }, [api, product.id, needsInstallInspection, recommendedId, locationPath]);
+
+  // An available update shows what it downloads; a figure read for another key is never shown.
+  const updateKey = journey === "update" ? JSON.stringify([product.id, locationPath, installedId, recommendedId]) : null;
+  useEffect(() => {
+    if (!updateKey) return;
+    let live = true;
+    void updateSize(api, product.id, updateKey).then((bytes) => live && setUpdateBytes({ key: updateKey, bytes }));
+    return () => {
+      live = false;
+    };
+  }, [api, product.id, updateKey]);
+  const updateDownload = updateBytes && updateBytes.key === updateKey ? updateBytes.bytes : null;
 
   // Outcomes: failures toast; an uninstall's report fills its dialog.
   useEffect(() => {
@@ -631,8 +665,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               offered &&
               line(
                 "new",
-                updateInspection && updateInspection.download_bytes > 0
-                  ? `${offered} available · ${formatBytes(updateInspection.download_bytes)} to download`
+                updateDownload
+                  ? `${offered} available · ${formatBytes(updateDownload)} to download`
                   : `${offered} available`,
               )}
           </>

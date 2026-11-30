@@ -116,9 +116,10 @@ pub fn pack_cache_exists(cache: &Path) -> Result<bool, LauncherError> {
     sibling_exists(cache, true)
 }
 
-/// Whether the sibling `path` exists as a real folder (`dir`) or a regular file.
+/// Whether `path` (a sibling, or a pack in the cache) exists as a real folder
+/// (`dir`) or a regular file.
 /// A link, junction or the other kind there is refused, as for the pack cache.
-fn sibling_exists(path: &Path, dir: bool) -> Result<bool, LauncherError> {
+pub(crate) fn sibling_exists(path: &Path, dir: bool) -> Result<bool, LauncherError> {
     match std::fs::symlink_metadata(path) {
         Err(_) => Ok(false),
         Ok(meta) if !is_link(&meta) && (if dir { meta.is_dir() } else { meta.is_file() }) => {

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::journal::io_error;
@@ -186,13 +187,21 @@ fn check_request(state: &StateStore, req: &Request) -> Result<(), LauncherError>
 
 /// Decides the plan for `req` against the live root `root` (the guarded product
 /// root). Refusals of the request itself are errors; conflicts are data.
+///
+/// State is locked only to check the request, never while the disk is read and
+/// hashed, so Play and page reads don't wait on an inspection (#298).
 pub fn inspect(
-    state: &StateStore,
+    state: &Mutex<StateStore>,
     req: &Request,
     root: &Path,
 ) -> Result<Inspection, LauncherError> {
     use OperationKind::*;
-    check_request(state, req)?;
+    check_request(
+        &*state
+            .lock()
+            .map_err(|_| LauncherError::new(ErrorCode::Internal, "state lock poisoned"))?,
+        req,
+    )?;
     let (kind, new) = (req.kind, req.release);
     // Repair restores the installed release, so it is its own baseline.
     let baseline = if kind == Repair {
