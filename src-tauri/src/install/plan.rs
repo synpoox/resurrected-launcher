@@ -7,7 +7,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::download::verify_file;
 use super::journal::io_error;
 use super::paths::{cached_pack, pack_cache, pack_cache_exists, under};
 use super::preflight::SpaceNeeds;
@@ -418,17 +417,18 @@ pub fn inspect(
                     })
                     .collect();
                 let chosen = insp.packs.iter().map(|&i| &new.packs[i]);
-                // Packs a failed attempt already verified are reused, not fetched.
+                // Packs a failed attempt left in the cache are reused, not fetched.
+                // Size only: inspection runs up to three times per operation, and
+                // the download step hashes each cached pack once before it is used.
                 let cache = pack_cache(root);
                 let cached = pack_cache_exists(&cache).unwrap_or(false);
-                let never = std::sync::atomic::AtomicBool::new(false);
                 plan.space.download = chosen
                     .clone()
                     .filter(|p| {
                         let a = &p.archive;
                         !(cached
-                            && verify_file(&cached_pack(&cache, a), a.size, &a.sha256, &never)
-                                .unwrap_or(false))
+                            && std::fs::symlink_metadata(cached_pack(&cache, a))
+                                .is_ok_and(|m| m.is_file() && m.len() == a.size))
                     })
                     .map(|p| p.archive.size)
                     .sum();

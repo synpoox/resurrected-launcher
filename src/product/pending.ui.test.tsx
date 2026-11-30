@@ -81,7 +81,8 @@ describe("pending action buttons (issue 138)", () => {
 
   it("Play is busy until the game starts, and the other buttons in the row wait too", async () => {
     const { api, user } = mount("update");
-    await loaded();
+    await screen.findByText(/to download/);
+    const inspected = api.calls.filter((c) => c.name === "inspectOperation").length;
     const play = hold(api, "playProduct");
     const update = screen.getByRole("button", { name: "Update" });
     const playOld = screen.getByRole("button", { name: /^Play / });
@@ -92,7 +93,7 @@ describe("pending action buttons (issue 138)", () => {
     await user.click(update);
     await user.click(playOld);
     expect(play.calls).toHaveLength(1);
-    expect(api.calls.filter((c) => c.name === "inspectOperation")).toHaveLength(0);
+    expect(api.calls.filter((c) => c.name === "inspectOperation")).toHaveLength(inspected);
     play.release();
     expect(await screen.findByRole("button", { name: "Playing" })).toBeTruthy();
   });
@@ -111,7 +112,7 @@ describe("pending action buttons (issue 138)", () => {
 
   it("Update waits busy for its inspection before a save-breaking dialog can open", async () => {
     const { api, user } = mount("update");
-    await loaded();
+    await screen.findByText(/to download/);
     const inspect = hold(api, "inspectOperation");
     const update = screen.getByRole("button", { name: "Update" });
     await user.click(update);

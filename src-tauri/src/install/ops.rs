@@ -343,6 +343,7 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
     let guard = WriteGuard::check(&product_root)?;
     let op_lock = OperationLock::acquire(&guard)?;
     refuse_pending_journal(guard.root())?;
+    TransactionPaths::of(&guard).refuse_links()?;
     let insp = plan::inspect(&*lock(env.state)?, req, guard.root())?;
     refuse(&insp.conflicts)?;
     let preserved = insp.preserved.clone();

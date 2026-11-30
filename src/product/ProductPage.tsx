@@ -203,6 +203,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const [releases, setReleases] = useState<ReleaseNotes[] | null>(null);
   const [dialog, setDialog] = useState<DialogState>(() => (open === "d2r-choose" ? { kind: "locate" } : null));
   const [installInspection, setInstallInspection] = useState<Inspection | null>(null);
+  /** The read-only update inspection, so the download size shows before Update is clicked (issue 298). */
+  const [updateInspection, setUpdateInspection] = useState<Inspection | null>(null);
   /** The inspection of the operation last started from this page: what repair restores, and what
    *  any operation downloads (issue 295). */
   const [opInspection, setOpInspection] = useState<Inspection | null>(null);
@@ -242,21 +244,22 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     if (installedId) localStorage.setItem(seenKey(product.id), installedId);
   }, [installedId, product.id]);
 
-  // Install shows the space it needs, from a read-only inspection.
-  const needsInstallInspection = journey === "install";
+  // Install and update show what they download, from a read-only inspection.
+  const inspectKind = journey === "install" || journey === "update" ? journey : null;
   const locationPath = state.location?.path;
   useEffect(() => {
-    if (!needsInstallInspection) return;
+    if (!inspectKind) return;
+    const set = inspectKind === "install" ? setInstallInspection : setUpdateInspection;
     let live = true;
-    api.inspectOperation({ product_id: product.id, kind: "install" }).then(
-      (i) => live && setInstallInspection(i),
-      () => live && setInstallInspection(null),
+    api.inspectOperation({ product_id: product.id, kind: inspectKind }).then(
+      (i) => live && set(i),
+      () => live && set(null),
     );
     return () => {
       live = false;
     };
     // recommendedId and the location change the verdict (Adopt, Install, Clean install) after a background refresh.
-  }, [api, product.id, needsInstallInspection, recommendedId, locationPath]);
+  }, [api, product.id, inspectKind, recommendedId, locationPath]);
 
   // Outcomes: failures toast; an uninstall's report fills its dialog.
   useEffect(() => {
@@ -624,7 +627,14 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             {busy("primary", "Update", "update", () => operate("update"))}
             {!compact && installed && !["build_unsupported", "loader_unsupported", "loader_modified"].includes(state.readiness.status) && busy("ghost", `Play ${installed.display_version}`, "play", play)}
             {!compact && manage}
-            {!compact && offered && line("new", `${offered} available`)}
+            {!compact &&
+              offered &&
+              line(
+                "new",
+                updateInspection && updateInspection.download_bytes > 0
+                  ? `${offered} available · ${formatBytes(updateInspection.download_bytes)} to download`
+                  : `${offered} available`,
+              )}
           </>
         );
       case "blocked":
