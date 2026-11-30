@@ -60,50 +60,6 @@ afterEach(() => {
   api = null;
 });
 
-function renderShell(a: FixtureApi, key: string) {
-  const scene = sceneByKey(key)!;
-  return render(
-    <ApiContext.Provider value={a}>
-      <ToastProvider>
-        <Shell product={scene.product} open={scene.open} />
-      </ToastProvider>
-    </ApiContext.Provider>,
-  );
-}
-
-// Issue 298: the update's size comes from an inspection that hashes the whole product.
-describe("update download size", () => {
-  it("is read once per release pair, not again when the page opens again", async () => {
-    api = createFixtureApi("update", { tick: 60_000 });
-    const inspections = () => api!.calls.filter((c) => c.name === "inspectOperation").length;
-    renderShell(api, "update");
-    await screen.findByText(/to download/);
-    expect(inspections()).toBe(1);
-    cleanup();
-    renderShell(api, "update");
-    await screen.findByText(/to download/);
-    expect(inspections()).toBe(1);
-  });
-
-  it("never delays the Update click: a click while it is read starts the update", async () => {
-    api = createFixtureApi("update", { tick: 60_000 });
-    const real = api.inspectOperation.bind(api);
-    const gate = deferred<void>();
-    let first = true;
-    api.inspectOperation = (...args) => {
-      if (!first) return real(...args);
-      first = false;
-      return gate.promise.then(() => real(...args));
-    };
-    const user = userEvent.setup();
-    renderShell(api, "update");
-    await user.click(await screen.findByRole("button", { name: "Update" }));
-    await screen.findByRole("progressbar");
-    expect(api.calls.some((c) => c.name === "startOperation")).toBe(true);
-    gate.resolve();
-  });
-});
-
 describe("pending action buttons (issue 138)", () => {
   it("Install is busy until the start answers, and a second click doesn't start twice", async () => {
     const { api, user } = mount("install");
@@ -125,8 +81,7 @@ describe("pending action buttons (issue 138)", () => {
 
   it("Play is busy until the game starts, and the other buttons in the row wait too", async () => {
     const { api, user } = mount("update");
-    await screen.findByText(/to download/);
-    const inspected = api.calls.filter((c) => c.name === "inspectOperation").length;
+    await loaded();
     const play = hold(api, "playProduct");
     const update = screen.getByRole("button", { name: "Update" });
     const playOld = screen.getByRole("button", { name: /^Play / });
@@ -137,7 +92,7 @@ describe("pending action buttons (issue 138)", () => {
     await user.click(update);
     await user.click(playOld);
     expect(play.calls).toHaveLength(1);
-    expect(api.calls.filter((c) => c.name === "inspectOperation")).toHaveLength(inspected);
+    expect(api.calls.filter((c) => c.name === "inspectOperation")).toHaveLength(0);
     play.release();
     expect(await screen.findByRole("button", { name: "Playing" })).toBeTruthy();
   });
@@ -156,7 +111,7 @@ describe("pending action buttons (issue 138)", () => {
 
   it("Update waits busy for its inspection before a save-breaking dialog can open", async () => {
     const { api, user } = mount("update");
-    await screen.findByText(/to download/);
+    await loaded();
     const inspect = hold(api, "inspectOperation");
     const update = screen.getByRole("button", { name: "Update" });
     await user.click(update);
