@@ -78,13 +78,13 @@ def problems(m: dict) -> list:
             continue
         if not isinstance(cid, str) or set(cid) == {"0"}:
             out.append("content-id-placeholder")
-        elif cid != content_id(members[i]):
+        elif cid != content_id(members[i]):  # a string compare: uppercase is a mismatch
             out.append("content-id-mismatch")
         if a.get("format") != "7z":
             out.append("pack-format")
-        if not a["url"].startswith("https://github.com/"):  # shortcut: the full URL rules are the launcher's
+        if not a["url"].startswith("https://github.com/"):  # shortcut: stricter than the spec's HTTPS rules; never port it, use the full rules
             out.append("pack-url-not-https")
-        elif a["url"].rsplit("/", 1)[-1] != f"pack-{cid}.7z":
+        elif "?" in a["url"] or "#" in a["url"] or not a["url"].endswith(f"/pack-{cid}.7z"):  # byte for byte
             out.append("pack-asset-name")
         if placeholder(a.get("size"), a.get("sha256")):
             out.append("pack-archive-placeholder")
@@ -108,7 +108,9 @@ def listing_problems(m: dict, pack: str, rows: list) -> list:
     dirs = {top} | {p[:j] for p in want for j in range(len(p)) if p[j] == "/"}
     out = []
     for kind, size, path in rows:
-        if kind == "D":
+        if unsafe(path) or path.startswith("\\") or (len(path) > 1 and path[1] == ":"):
+            out.append("listing-unsafe")
+        elif kind == "D":
             if path not in dirs:
                 out.append("listing-unlisted")
         elif path not in want:
@@ -152,7 +154,7 @@ def main() -> int:
         report(f"valid/{p.name}", not problems(m), ", ".join(problems(m)))
     for p in sorted((here / "invalid").glob("*.json")):
         got = problems(load(p))
-        report(f"invalid/{p.name}", got[:1] == [p.stem], ", ".join(got) or "passed")
+        report(f"invalid/{p.name}", got[:1] == [p.stem.split("_")[0]], ", ".join(got) or "passed")
     for p in sorted((here / "listings").glob("*.tsv")):
         release, pack, case = p.stem.split(".")
         got = listing_problems(load(here / "valid" / f"sequence-{release}.json"), pack, read_listing(p))
