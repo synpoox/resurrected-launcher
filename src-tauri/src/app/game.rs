@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime, State};
 
 use super::operations::{
-    invalid, locked, Launcher, RecoveryView, Release, ReleaseSummary, Running,
+    invalid, locked, CatalogRelease, Launcher, RecoveryView, ReleaseSummary, Running,
 };
 use super::winapi::{self, ProcessHandle};
 use crate::catalog::{self, Availability, Feed, FEED_IDENTITY};
@@ -256,8 +256,8 @@ pub struct ProductState {
 struct Assessed {
     record: Option<InstalledRelease>,
     location: Option<GameLocation>,
-    installed: Option<Release>,
-    recommended: Option<Release>,
+    installed: Option<CatalogRelease>,
+    recommended: Option<CatalogRelease>,
     readiness: Readiness,
     running: Vec<RunningGame>,
     guidance: Option<LoaderGuidance>,
@@ -326,8 +326,8 @@ impl Launcher {
         };
         let facts = Facts {
             location: location.as_ref(),
-            installed: installed.as_ref().map(|r| &r.manifest),
-            recommended: recommended.as_ref().map(|r| &r.manifest),
+            installed: installed.as_ref().map(|r| &*r.manifest),
+            recommended: recommended.as_ref().map(|r| &*r.manifest),
             // Until startup recovery finished, every product waits for it.
             recovery_pending: journal || !self.recovered.load(Ordering::SeqCst),
             unverified: record.as_ref().is_some_and(|r| !r.verified),
@@ -425,7 +425,7 @@ impl Launcher {
     }
 
     /// The installed release's manifest, else the recommended one.
-    pub(super) fn manifest_of(&self, product: &ProductId) -> Result<Release, LauncherError> {
+    pub(super) fn manifest_of(&self, product: &ProductId) -> Result<CatalogRelease, LauncherError> {
         let mut state = locked(&self.state)?;
         match state.installed_release(product).cloned() {
             Some(record) => self.releases.installed(&mut state, &record),
@@ -700,9 +700,18 @@ impl Launcher {
             }
             Err(_) => None,
         };
-        for product in &self.known_products() {
+        let pending = root
+            .as_deref()
+            .map_or_else(Default::default, |d2r| self.cached_pending_products(d2r));
+        let mut products = self.known_products();
+        for product in &pending {
+            if !products.contains(product) {
+                products.push(product.clone());
+            }
+        }
+        for product in &products {
             // Coming soon and not installed: nothing to recover, nothing to log (#234).
-            if self.is_coming_soon(product) {
+            if !pending.contains(product) && self.is_coming_soon(product) {
                 continue;
             }
             // A failure leaves the journal; readiness then reports recovery_required.
@@ -761,6 +770,7 @@ impl Launcher {
                 }
             };
             launcher.releases.warm(&launcher.state);
+            launcher.prune_file_lists();
             *launcher.catalog.lock().unwrap_or_else(|e| e.into_inner()) = done;
             let _ = app.emit(STATE_EVENT, Versioned::new(()));
         });
