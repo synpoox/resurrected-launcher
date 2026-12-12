@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     ffi::{c_char, c_void, CString},
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::windows::ffi::OsStrExt,
     path::Path,
     ptr,
@@ -24,6 +24,9 @@ const CREATE_LISTFILE_AND_ATTRIBUTES: u32 = 0x0030_0000;
 const READ_ONLY: u32 = 0x100;
 const COMPRESS: u32 = 0x200;
 const ZLIB: u32 = 2;
+// StormLib opens v1 archives with the high bit set on either table offset as
+// read-only. They are valid D2R mod archives up to the separate 4 GiB limit.
+const STORM_EDIT_LIMIT: u64 = 1 << 31;
 
 extern "system" {
     fn SFileCreateArchive(path: *const u16, flags: u32, count: u32, out: *mut Handle) -> bool;
@@ -339,6 +342,31 @@ fn members(m: &crate::catalog::ReleaseManifest) -> impl Iterator<Item = (&str, &
         .filter_map(|f| entry(f.path.as_str()).map(|n| (n, f)))
 }
 
+fn copy_member(
+    old: &Archive,
+    name: &str,
+    size: u64,
+    path: &Path,
+    buffer: &mut [u8],
+    cancel: &AtomicBool,
+) -> Result<(), LauncherError> {
+    let member = old.member(name)?;
+    let mut remaining = member.size()?;
+    if remaining != size {
+        return Err(failure(format!("installed MPQ entry {name} changed size")));
+    }
+    let mut file = File::create(path).map_err(|e| io_error("creating", path, e))?;
+    while remaining > 0 {
+        check_cancel(cancel)?;
+        let n = remaining.min(buffer.len() as u64) as usize;
+        member.read_exact(&mut buffer[..n])?;
+        file.write_all(&buffer[..n])
+            .map_err(|e| io_error("writing", path, e))?;
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
 pub(super) fn build(
     req: &super::Request,
     paths: &super::Paths,
@@ -355,31 +383,37 @@ pub(super) fn build(
         .flat_map(members)
         .map(|(n, f)| (n.to_ascii_lowercase(), (n, f)))
         .collect();
-    let reusable = source.is_some_and(|s| s.reusable);
+    let reusable_size = source
+        .filter(|s| s.reusable)
+        .and_then(|s| s.digest)
+        .map(|d| d.0);
+    let editable = reusable_size.is_some_and(|size| size < STORM_EDIT_LIMIT);
+    let live = paths.root.join(ARCHIVE);
     let freespace = host
         .free_space(&paths.staging)
         .map_err(|e| io_error("measuring free space", &paths.staging, e))?;
-    // Compaction has one extra copy of the existing compressed archive in staging.
-    let compact_space = source
-        .filter(|s| s.reusable)
-        .and_then(|s| s.digest)
-        .map_or(0, |d| d.0);
-    if freespace < V1_LIMIT + compact_space {
+    // Compaction uses a second copy of the compressed archive. Rebuilding a
+    // read-only v1 archive needs scratch for only one reused member at a time.
+    let scratch = match reusable_size {
+        Some(size) if editable => size,
+        Some(_) => target.iter().map(|(_, f)| f.size).max().unwrap_or_default(),
+        None => 0,
+    };
+    if freespace < V1_LIMIT.saturating_add(scratch) {
         return Err(LauncherError::new(
             ErrorCode::InsufficientSpace,
-            "not enough staging space for the MPQ and compaction",
+            "not enough staging space for the MPQ and its scratch files",
         ));
     }
     let capacity = u32::try_from(target.len() + 2).map_err(|e| failure(e.to_string()))?;
     let unchanged = |n: &str, f: &ExpectedFile| {
-        reusable
+        reusable_size.is_some()
             && old
                 .get(&n.to_ascii_lowercase())
                 .is_some_and(|(_, o)| o.size == f.size && o.sha256 == f.sha256)
     };
     check_cancel(cancel)?;
-    let archive = if reusable {
-        let live = paths.root.join(ARCHIVE);
+    let archive = if editable {
         fs::copy(&live, candidate).map_err(|e| io_error("copying the installed MPQ", &live, e))?;
         let archive = Archive::open(candidate, false)?;
         let next: HashMap<_, _> = target
@@ -402,12 +436,36 @@ pub(super) fn build(
     } else {
         Archive::create(candidate, capacity)?
     };
+    let original = if reusable_size.is_some() && !editable {
+        Some(Archive::open(&live, true)?)
+    } else {
+        None
+    };
+    let scratch = candidate.with_extension("member");
+    let mut buffer = if original.is_some() {
+        vec![0; 1024 * 1024]
+    } else {
+        Vec::new()
+    };
     for (n, file) in &target {
-        if !unchanged(n, file) {
-            check_cancel(cancel)?;
-            archive.add(&under(&paths.staging, &file.path), n)?;
-            bytes(candidate)?;
+        if editable && unchanged(n, file) {
+            continue;
         }
+        check_cancel(cancel)?;
+        let staged = under(&paths.staging, &file.path);
+        if let Some(old) = original
+            .as_ref()
+            .filter(|_| !staged.is_file() && unchanged(n, file))
+        {
+            copy_member(old, n, file.size, &scratch, &mut buffer, cancel)?;
+            archive.add(&scratch, n)?;
+        } else {
+            archive.add(&staged, n)?;
+        }
+        bytes(candidate)?;
+    }
+    if scratch.exists() {
+        fs::remove_file(&scratch).map_err(|e| io_error("removing", &scratch, e))?;
     }
     archive.close()?;
     let assembly = assembly_started.elapsed();
@@ -438,5 +496,29 @@ mod tests {
         assert!(!header_matches(&header, 1025));
         header[12] = 3;
         assert!(!header_matches(&header, 1024));
+    }
+
+    #[test]
+    fn rebuild_streams_an_unchanged_member_from_a_read_only_mpq() {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("source");
+        let old = scratch.path().join("old.mpq");
+        let restored = scratch.path().join("restored");
+        let payload = b"the unchanged MPQ member";
+        fs::write(&source, payload).unwrap();
+        let archive = Archive::create(&old, 4).unwrap();
+        archive.add(&source, "data/input.txt").unwrap();
+        archive.close().unwrap();
+        let archive = Archive::open(&old, true).unwrap();
+        copy_member(
+            &archive,
+            "data/input.txt",
+            payload.len() as u64,
+            &restored,
+            &mut [0; 7],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&restored).unwrap(), payload);
     }
 }
