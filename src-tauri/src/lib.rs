@@ -9,6 +9,7 @@
 //! | [`catalog`] | Product catalog, release feed and manifest reading/validation. |
 //! | [`install`] | Install, adopt, repair, update, uninstall, cancel and restart recovery. |
 //! | [`game`] | D2R detection, readiness, explicit product launch and process tracking. |
+//! | [`portable`] | `portable.txt` detection and every writable folder for a portable run. |
 //! | [`state`] | Preferences, cached metadata, installed-release records, local diagnostics. |
 //! | [`alpha`] | Alpha League profile: release checks and read-only launch preflight (#326). |
 //! | [`account`] | Optional Project account sign-in, device session and Alpha access (#327). |
@@ -23,6 +24,7 @@ pub mod contract;
 pub mod game;
 pub mod install;
 pub mod lifecycle;
+pub mod portable;
 pub mod state;
 
 pub use lifecycle::run;
